@@ -232,6 +232,35 @@ pub fn extract_last_frame(cfg: &AppConfig, src: &Path, out: &Path) -> Result<Pat
     Ok(out.to_path_buf())
 }
 
+// Compare samples in the preserved prefix, allowing small changes from re-encoding.
+pub fn verify_flow_prefix(cfg: &AppConfig, original: &Path, extended: &Path, boundary: f64) -> Result<(), String> {
+    let old = probe_media(cfg, original);
+    if !old.playable || boundary + 0.55 < old.duration_sec {
+        return Err("Não foi possível localizar o clipe anterior dentro da extensão.".into());
+    }
+    let ffmpeg = cfg.ffmpeg_path.as_deref().ok_or("FFmpeg não encontrado.")?;
+    let sample = |file: &Path, at: f64| -> Result<Vec<u8>, String> {
+        let frame = new_cmd(ffmpeg).args(["-v", "error", "-ss", &format!("{at:.3}"), "-i"])
+            .arg(file).args(["-frames:v", "1", "-vf", "scale=32:32,format=gray", "-f", "rawvideo", "-"])
+            .output().map_err(|e| e.to_string())?;
+        if !frame.status.success() || frame.stdout.len() != 1024 {
+            return Err("FFmpeg não conseguiu ler o quadro de referência.".into());
+        }
+        Ok(frame.stdout)
+    };
+    let offset = (boundary - old.duration_sec).max(0.0);
+    for ratio in [0.30, 0.80] {
+        let time = old.duration_sec * ratio;
+        let a = sample(original, time)?;
+        let b = sample(extended, offset + time)?;
+        let difference = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / 1024.0;
+        if difference > 18.0 {
+            return Err("O vídeo retornado não preserva o trecho anterior. A cena não foi aceita como continuação.".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn extract_extension_delta(
     cfg: &AppConfig,
     extended_path: &Path,
@@ -584,4 +613,36 @@ pub fn assemble_and_export<F: Fn(f64, &str)>(
     }
     on_progress(100.0, "Exportação concluída e validada");
     Ok(final_info)
+}
+
+#[cfg(test)]
+mod flow_continuity_tests {
+    use super::{extract_extension_delta, new_cmd, probe_media, verify_flow_prefix, AppConfig};
+
+    #[test]
+    fn verifies_prefix_and_trims_only_the_added_video() {
+        let cfg = AppConfig::load();
+        let ffmpeg = cfg.ffmpeg_path.as_deref().expect("FFmpeg required for the media regression test");
+        let dir = std::env::temp_dir().join(format!("omni-flow-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("original.mp4");
+        let extended = dir.join("extended.mp4");
+        let wrong = dir.join("unrelated.mp4");
+        let delta = dir.join("delta.mp4");
+        let make = |color: &str, duration: u32, path: &std::path::Path| {
+            assert!(new_cmd(ffmpeg).args(["-v", "error", "-f", "lavfi", "-i"])
+                .arg(format!("color={color}:s=160x90:r=24:d={duration}"))
+                .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+                .arg(path).status().unwrap().success());
+        };
+        make("black", 3, &old);
+        make("black", 6, &extended);
+        make("white", 6, &wrong);
+        assert!(verify_flow_prefix(&cfg, &old, &extended, 3.0).is_ok());
+        assert!(verify_flow_prefix(&cfg, &old, &wrong, 3.0).is_err());
+        assert!(extract_extension_delta(&cfg, &extended, 3.0, &delta).unwrap().1);
+        assert!((probe_media(&cfg, &delta).duration_sec - 3.0).abs() < 0.08);
+        for file in [old, extended, wrong, delta] { std::fs::remove_file(file).unwrap(); }
+        std::fs::remove_dir(dir).unwrap();
+    }
 }

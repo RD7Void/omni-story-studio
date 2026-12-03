@@ -102,6 +102,24 @@ fn split_segments_smart(script: &str, target_total_sec: Option<i64>, default_dur
         return (String::new(), String::new(), Vec::new());
     }
 
+    // Aceita roteiro estruturado sem enviar o conteúdo a um serviço de IA.
+    if let Ok(mut document) = serde_json::from_str::<Value>(&text) {
+        if let Some(scenes) = document.get_mut("cenas").and_then(Value::as_array_mut) {
+            let mut segments = Vec::new();
+            for (index, scene) in scenes.iter().enumerate() {
+                let Some(prompt) = scene.get("prompt").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) else {
+                    return (String::new(), String::new(), Vec::new());
+                };
+                let duration = scene.get("duracao_segundos").and_then(Value::as_i64).unwrap_or(default_dur).clamp(3, 15);
+                segments.push((format!("Cena {}", index + 1), prompt.to_string(), duration));
+            }
+            if !segments.is_empty() {
+                if let Some(obj) = document.as_object_mut() { obj.remove("cenas"); }
+                return (document.to_string(), String::new(), segments);
+            }
+        }
+    }
+
     // Remove eventual bloco "Texto final na tela:" / "Instruções adicionais:" do corpo da última cena e guarda como contexto global
     let footer_re = Regex::new(r"(?im)^(?:texto\s+final(?:\s+na\s+tela)?|instru[çc][õo]es\s+adicionais)\s*:").unwrap();
     let (main_body, footer_ctx) = if let Some(m) = footer_re.find(&text) {
@@ -363,4 +381,21 @@ pub async fn plan_with_gemini_or_fallback(
     }
 
     det
+}
+
+#[cfg(test)]
+mod json_tests {
+    use super::split_segments_smart;
+
+    #[test]
+    fn json_preserves_shared_context_and_scene_durations() {
+        let json = r#"{"personagem":{"nome":"Clara"},"cenas":[{"prompt":"Cena inicial","duracao_segundos":15},{"prompt":"Continuação","duracao_segundos":15}]}"#;
+        let (context, _, scenes) = split_segments_smart(json, Some(30), 8);
+        assert!(context.contains("Clara"));
+        assert_eq!(scenes.len(), 2);
+        assert_eq!(scenes[0].1, "Cena inicial");
+        assert_eq!(scenes[1].1, "Continuação");
+        assert_eq!(scenes[0].2, 15);
+        assert_eq!(scenes[1].2, 15);
+    }
 }

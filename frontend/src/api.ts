@@ -43,6 +43,10 @@ export const api = {
     }),
   duplicateProject: (id: string) =>
     request<ProjectDetail>(`/api/projects/${id}/duplicate`, { method: "POST" }),
+  setProjectArchived: (id: string, archived: boolean) =>
+    request<{ archived: boolean }>(`/api/projects/${id}/archive`, {
+      method: "PATCH", headers: jsonHeaders, body: JSON.stringify({ archived }),
+    }),
   deleteProject: (id: string) =>
     request<{ deleted: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
 

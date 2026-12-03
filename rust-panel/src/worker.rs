@@ -218,7 +218,17 @@ async fn run_generate_scene(
                 let prev_file = PathBuf::from(&prev_file_str);
                 prior_dur_for_delta = prev_dur;
                 let can_extend = cmode == "continue" && supports_ext && (prev_cum + (planned_dur.min(10) as f64) <= max_seq_sec);
-                if can_extend {
+                if provider_id == "flow_chrome" && cmode == "continue" {
+                    if !prev_file.is_file() || prev_int_id.is_none() {
+                        mark_failed(&state, &job_id, &project_id, Some(&scene_id),
+                            "A cena anterior precisa ter um clipe identificado no Flow antes de ser estendida.");
+                        return;
+                    }
+                    operation_mode = "flow_extend".into();
+                    previous_interaction_id = prev_int_id;
+                    source_video_path = Some(prev_file);
+                    cumulative_before = prev_cum.max(prev_dur);
+                } else if can_extend {
                     sequence_index = prev_seq;
                     cumulative_before = prev_cum;
                     planned_dur = planned_dur.clamp(3, 10);
@@ -285,6 +295,9 @@ async fn run_generate_scene(
     );
 
     let gen_req = GenerationRequest {
+        project_id: project_id.clone(),
+        flow_asset: format!("{scene_id}-v{next_ver}"),
+        flow_prior_duration: cumulative_before,
         scene_index: scene["order_index"].as_i64().unwrap_or(1),
         scene_title: scene["title"].as_str().unwrap_or("Cena").to_string(),
         prompt: scene["prompt"].as_str().unwrap_or("").to_string(),
@@ -550,7 +563,7 @@ fn mark_failed(state: &SharedState, job_id: &str, project_id: &str, scene_id: Op
     state.db.log_event(project_id, msg, "error", scene_id, Some(job_id));
 }
 
-fn refresh_project_status(state: &SharedState, project_id: &str) {
+pub(crate) fn refresh_project_status(state: &SharedState, project_id: &str) {
     let mut should_auto_export = false;
     let _ = state.db.with_conn(|c| {
         let mut st = c.prepare("SELECT status FROM scenes WHERE project_id=?1").map_err(|e| e.to_string())?;

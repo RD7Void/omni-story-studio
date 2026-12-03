@@ -1,3 +1,4 @@
+import { StudioPlayer } from "./StudioPlayer";
 // frontend/src/components/ScenesTab.tsx
 import React, { useState } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, Play, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
@@ -227,7 +228,7 @@ const SceneCard: React.FC<{
 
       {scene.active_version && (
         <div style={{ marginTop: 12 }}>
-          <video className="video-preview" controls src={scene.active_version.preview_url} />
+          <StudioPlayer key={scene.active_version.preview_url} src={scene.active_version.preview_url} label="Player de vídeo" />
           {scene.active_version.continuity_notice && (
             <div className="muted" style={{ marginTop: 6 }}>
               {scene.active_version.continuity_notice}

@@ -5,10 +5,14 @@ import type { SystemStatus } from "../types";
 
 interface Props {
   systemStatus: SystemStatus;
+  uiScale: number;
+  onChangeUiScale: (scale: number) => void;
   onSaveSettings: (payload: Record<string, unknown>) => Promise<void>;
 }
 
-export const SettingsTab: React.FC<Props> = ({ systemStatus, onSaveSettings }) => {
+const SCALE_PRESETS = [0.8, 0.9, 1.0, 1.1, 1.25];
+
+export const SettingsTab: React.FC<Props> = ({ systemStatus, uiScale, onChangeUiScale, onSaveSettings }) => {
   const [provider, setProvider] = useState(systemStatus.settings.provider);
   const [modelId, setModelId] = useState(systemStatus.settings.omni_model_id);
   const [plannerModel, setPlannerModel] = useState(systemStatus.settings.planner_model_id);
@@ -48,6 +52,48 @@ export const SettingsTab: React.FC<Props> = ({ systemStatus, onSaveSettings }) =
 
   return (
     <div className="card-list">
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">Aparência e Escala da Interface</h2>
+            <p className="panel-subtitle">
+              Ajuste o tamanho geral do painel para o seu monitor. A escolha é salva automaticamente.
+            </p>
+          </div>
+          <span className="badge badge-purple">{Math.round(uiScale * 100)}%</span>
+        </div>
+
+        <div className="row-between">
+          <div className="row-gap">
+            {SCALE_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                className={`btn btn-sm ${Math.abs(uiScale - preset) < 0.01 ? "btn-primary" : ""}`}
+                onClick={() => onChangeUiScale(preset)}
+              >
+                {Math.round(preset * 100)}%
+              </button>
+            ))}
+          </div>
+          <div className="row-gap" style={{ minWidth: 200 }}>
+            <input
+              type="range"
+              min={0.75}
+              max={1.35}
+              step={0.05}
+              value={uiScale}
+              aria-label="Escala da interface"
+              style={{ flex: 1, accentColor: "var(--accent)" }}
+              onChange={(e) => onChangeUiScale(Number(e.target.value))}
+            />
+            <button type="button" className="btn btn-sm" onClick={() => onChangeUiScale(1.0)}>
+              Padrão
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div className="panel">
         <div className="panel-header">
           <div>

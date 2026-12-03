@@ -37,6 +37,8 @@ fn main() {
             res.set_icon(ico_path.to_str().unwrap());
             res.set("ProductName", "Omni Story Studio");
             res.set("FileDescription", "Omni Story Studio — Gemini Omni Flash");
+            res.set("CompanyName", "RD7 Void");
+            res.set("LegalCopyright", "Copyright (c) 2026 RD7 Void — MIT License");
             let _ = res.compile();
         }
     }

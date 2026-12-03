@@ -11,7 +11,6 @@ use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use rusqlite::params;
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
@@ -42,6 +41,10 @@ pub fn build_router(state: Arc<SharedState>) -> Router {
         .route("/api/system/settings", put(update_settings))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/{id}", get(get_project).patch(update_project).delete(delete_project))
+        .route("/api/projects/{id}/flow-credits", get(flow_credits).post(flow_credit_decision))
+        .route("/api/projects/{id}/scenes/{sid}/import-video",
+            post(import_scene_video).layer(axum::extract::DefaultBodyLimit::max(128 * 1024 * 1024)))
+        .route("/api/projects/{id}/archive", patch(archive_project))
         .route("/api/projects/{id}/duplicate", post(duplicate_project))
         .route("/api/projects/{id}/metadata-export", get(export_metadata))
         .route("/api/projects/{id}/script/import", post(import_script))
@@ -63,6 +66,7 @@ pub fn build_router(state: Arc<SharedState>) -> Router {
         .route("/api/projects/{id}/overlays/{oid}", delete(delete_overlay))
         .route("/api/projects/{id}/exports", post(create_export))
         .route("/api/projects/{id}/exports/{eid}/download", get(download_export))
+        .route("/api/projects/{id}/exports/{eid}/preview", get(preview_export))
         .route("/api/projects/{id}/media/version/{vid}", get(serve_version))
         .route("/api/projects/{id}/media/asset/{aid}", get(serve_asset))
         .fallback(serve_embedded_frontend)
@@ -78,11 +82,15 @@ fn build_system_status_val(state: &SharedState) -> Value {
     let active = provider_status_json(&cfg, &cfg.provider);
     let providers = all_provider_statuses(&cfg);
     let media = check_media_tools(&cfg);
+    let flow_profile = cfg.data_dir.join("FlowChromeProfile").join("Default");
+    let flow_connected = flow_profile.join("Network").join("Cookies").is_file()
+        || flow_profile.join("Cookies").is_file();
     json!({
         "active_provider": cfg.provider,
         "active_provider_status": active,
         "providers": providers,
         "media_tools": media,
+        "flow_connected": flow_connected,
         "settings": {
             "provider": cfg.provider,
             "omni_model_id": cfg.omni_model_id,
@@ -168,7 +176,7 @@ async fn list_projects(State(state): State<Arc<SharedState>>) -> ApiResult {
                     "SELECT p.id, p.title, p.status, p.provider, p.model_id, p.aspect_ratio, p.resolution,
                             p.created_at, p.updated_at,
                             (SELECT COUNT(*) FROM scenes s WHERE s.project_id = p.id),
-                            (SELECT COUNT(*) FROM scenes s WHERE s.project_id = p.id AND s.status = 'concluido')
+                            (SELECT COUNT(*) FROM scenes s WHERE s.project_id = p.id AND s.status = 'concluido'), p.archived
                      FROM projects p ORDER BY p.updated_at DESC",
                 )
                 .map_err(|e| e.to_string())?;
@@ -186,6 +194,7 @@ async fn list_projects(State(state): State<Arc<SharedState>>) -> ApiResult {
                         "updated_at": r.get::<_, String>(8)?,
                         "scene_count": r.get::<_, i64>(9)?,
                         "completed_scene_count": r.get::<_, i64>(10)?,
+                        "archived": r.get::<_, bool>(11)?,
                     }))
                 })
                 .map_err(|e| e.to_string())?
@@ -238,6 +247,100 @@ async fn create_project(State(state): State<Arc<SharedState>>, Json(body): Json<
 
     state.db.log_event(&pid, &format!("Projeto '{title}' criado."), "info", None, None);
     state.db.build_project_detail(&pid).map(Json).map_err(|e| err_resp(StatusCode::NOT_FOUND, e))
+}
+
+async fn import_scene_video(
+    State(state): State<Arc<SharedState>>, AxPath((id, sid)): AxPath<(String, String)>, mut form: Multipart,
+) -> ApiResult {
+    let detail = state.db.build_project_detail(&id).map_err(|e| err_resp(StatusCode::NOT_FOUND, e))?;
+    let scene = detail["scenes"].as_array().and_then(|scenes| scenes.iter().find(|s| s["id"] == sid))
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Cena não encontrada."))?;
+    let existing_job = detail["jobs"].as_array().is_some_and(|jobs| jobs.iter().any(|job|
+        job["scene_id"] == sid && matches!(job["status"].as_str(), Some("pendente" | "processando"))));
+    if existing_job || scene["active_version_id"].is_string() {
+        return Err(err_resp(StatusCode::CONFLICT, "A cena já tem um clipe ou uma geração ativa."));
+    }
+    let field = form.next_field().await.map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?
+        .filter(|field| field.name() == Some("file"))
+        .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "Selecione o MP4 da cena."))?;
+    let bytes = field.bytes().await.map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let cfg = state.cfg.read().unwrap().clone();
+    let version = new_id("ver");
+    let output = cfg.projects_dir().join(&id).join("imported").join(format!("{version}.mp4"));
+    std::fs::create_dir_all(output.parent().unwrap()).and_then(|_| std::fs::write(&output, bytes))
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let info = crate::media::probe_media(&cfg, &output);
+    let duration = scene["planned_duration_sec"].as_f64().unwrap_or(0.0);
+    if !info.playable || info.width <= 0 || (info.duration_sec - duration).abs() > 0.5 {
+        let _ = std::fs::remove_file(&output);
+        return Err(err_resp(StatusCode::BAD_REQUEST, format!("O arquivo precisa conter um vídeo com cerca de {duration}s.")));
+    }
+    let now = utc_now_iso();
+    let saved = state.db.with_conn(|c| {
+        let transaction = c.unchecked_transaction().map_err(|e| e.to_string())?;
+        let changed = transaction.execute(
+            "UPDATE scenes SET status='concluido', active_version_id=?1, stale=0, stale_reason='', error_message='', updated_at=?2
+             WHERE project_id=?3 AND id=?4 AND active_version_id IS NULL
+             AND NOT EXISTS(SELECT 1 FROM jobs WHERE scene_id=?4 AND status IN ('pendente','processando'))",
+            params![version, now, id, sid],
+        ).map_err(|e| e.to_string())?;
+        if changed != 1 { return Err("A cena mudou de estado durante a importação.".into()); }
+        transaction.execute(
+            "INSERT INTO scene_versions (id,scene_id,project_id,version_number,provider,model_id,operation_mode,prompt_used,file_path,duration_sec,width,height,fps,has_audio,created_at)
+             VALUES (?1,?2,?3,1,'flow_chrome','flow-agent','imported',?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![version, sid, id, scene["prompt"].as_str().unwrap_or(""), output.to_string_lossy(),
+                    info.duration_sec, info.width, info.height, info.fps, info.has_audio, now],
+        ).map_err(|e| e.to_string())?;
+        transaction.commit().map_err(|e| e.to_string())
+    });
+    if let Err(error) = saved {
+        let _ = std::fs::remove_file(&output);
+        return Err(err_resp(StatusCode::CONFLICT, error));
+    }
+    let order = scene["order_index"].as_i64().unwrap_or(0);
+    let dependents: Vec<String> = detail["scenes"].as_array().into_iter().flatten()
+        .filter(|s| s["order_index"].as_i64().unwrap_or(0) > order
+            && s["error_message"] == "Cena anterior dependente falhou ou foi cancelada.")
+        .filter_map(|s| s["id"].as_str().map(str::to_owned)).collect();
+    if !dependents.is_empty() { enqueue_scenes(&state, &id, &dependents); }
+    crate::worker::refresh_project_status(&state, &id);
+    state.db.build_project_detail(&id).map(Json).map_err(|e| err_resp(StatusCode::NOT_FOUND, e))
+}
+
+fn flow_credit_path(state: &SharedState, id: &str) -> Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
+    state.db.build_project_detail(id).map_err(|e| err_resp(StatusCode::NOT_FOUND, e))?;
+    Ok(state.cfg.read().unwrap().projects_dir().join(id).join("flow-credits.json"))
+}
+
+async fn flow_credits(State(state): State<Arc<SharedState>>, AxPath(id): AxPath<String>) -> ApiResult {
+    let path = flow_credit_path(&state, &id)?;
+    let status = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    Ok(Json(status.unwrap_or_else(|| json!({ "balance": null }))))
+}
+
+async fn flow_credit_decision(State(state): State<Arc<SharedState>>, AxPath(id): AxPath<String>, Json(body): Json<Value>) -> ApiResult {
+    use std::io::Write;
+    let path = flow_credit_path(&state, &id)?;
+    let live = state.db.build_project_detail(&id).map_err(|e| err_resp(StatusCode::NOT_FOUND, e))?;
+    let pending = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let pending = pending.ok_or_else(|| err_resp(StatusCode::CONFLICT, "Não há aprovação pendente."))?;
+    let token = body["token"].as_str().filter(|token| uuid::Uuid::parse_str(token).is_ok())
+        .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "Identificador de aprovação inválido."))?;
+    if pending["token"] != token || pending["cost"] != body["cost"] ||
+        !live["scenes"].as_array().is_some_and(|scenes| scenes.iter().any(|scene|
+            scene["status"] == "processando" && scene["order_index"] == pending["scene"])) {
+        return Err(err_resp(StatusCode::CONFLICT, "Esse pedido de créditos não está mais ativo."));
+    }
+    let decision = match body["approve"].as_bool() {
+        Some(true) => b"approve".as_slice(),
+        Some(false) => b"reject".as_slice(),
+        None => return Err(err_resp(StatusCode::BAD_REQUEST, "Informe se deseja aprovar a cena.")),
+    };
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
+        .open(path.with_file_name(format!("flow-credits.json.{token}")))
+        .map_err(|_| err_resp(StatusCode::CONFLICT, "O pedido já foi respondido."))?;
+    file.write_all(decision).map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "accepted": true })))
 }
 
 async fn get_project(State(state): State<Arc<SharedState>>, AxPath(id): AxPath<String>) -> ApiResult {
@@ -346,13 +449,31 @@ async fn duplicate_project(State(state): State<Arc<SharedState>>, AxPath(id): Ax
     state.db.build_project_detail(&new_pid).map(Json).map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
+async fn archive_project(State(state): State<Arc<SharedState>>, AxPath(id): AxPath<String>, Json(body): Json<Value>) -> ApiResult {
+    let archived = body["archived"].as_bool().ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "Informe o estado do arquivo."))?;
+    let changed = state.db.with_conn(|db| {
+        db.execute("UPDATE projects SET archived=?1 WHERE id=?2", params![archived, id]).map_err(|e| e.to_string())
+    }).map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if changed == 0 { return Err(err_resp(StatusCode::NOT_FOUND, "Projeto não encontrado.")); }
+    Ok(Json(json!({ "archived": archived })))
+}
+
 async fn delete_project(State(state): State<Arc<SharedState>>, AxPath(id): AxPath<String>) -> ApiResult {
-    let _ = state.db.with_conn(|c| {
-        c.execute("DELETE FROM projects WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
-        Ok(())
-    });
-    let cfg = state.cfg.read().unwrap().clone();
-    let _ = std::fs::remove_dir_all(cfg.projects_dir().join(&id));
+    if !id.strip_prefix("proj_").is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|v| v.is_ascii_alphanumeric())) {
+        return Err(err_resp(StatusCode::NOT_FOUND, "Projeto não encontrado."));
+    }
+    let removed = state.db.with_conn(|db| {
+        db.execute("DELETE FROM projects WHERE id=?1 AND NOT EXISTS(
+            SELECT 1 FROM jobs WHERE project_id=?1 AND status IN ('pendente','processando'))", params![id])
+            .map_err(|e| e.to_string())
+    }).map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if removed == 0 { return Err(err_resp(StatusCode::CONFLICT, "Projeto inexistente ou com trabalhos em andamento.")); }
+    let path = state.cfg.read().unwrap().projects_dir().join(&id);
+    if let Err(error) = std::fs::remove_dir_all(path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, "Chat removido, mas não foi possível apagar todos os arquivos."));
+        }
+    }
     Ok(Json(json!({ "deleted": true, "project_id": id })))
 }
 
@@ -427,18 +548,36 @@ async fn auto_produce(State(state): State<Arc<SharedState>>, AxPath(id): AxPath<
     if prompt.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "Cole um roteiro ou descreva o vídeo antes de iniciar."));
     }
+    let existing = state.db.build_project_detail(&id).map_err(|e| err_resp(StatusCode::NOT_FOUND, e))?;
+    if existing["scenes"].as_array().map_or(false, |scenes| !scenes.is_empty()) {
+        return Err(err_resp(StatusCode::CONFLICT, "A produção automática exige um projeto vazio para preservar as cenas existentes."));
+    }
+    let flow = body["provider"].as_str() == Some("flow_chrome") || existing["provider"] == "flow_chrome";
+    if flow {
+        let cfg = state.cfg.read().unwrap();
+        if cfg.ffmpeg_path.is_none() || cfg.ffprobe_path.is_none() || crate::flow::script().is_none() {
+            return Err(err_resp(StatusCode::BAD_REQUEST, "Para produzir no Flow, configure o controlador, FFmpeg e FFprobe."));
+        }
+    }
     let now = utc_now_iso();
     let target_dur = body["target_duration_seconds"].as_i64();
     let scene_dur = body["scene_duration_sec"].as_i64().unwrap_or(8).clamp(3, 15);
     let req_aspect = body["aspect_ratio"].as_str();
     let req_res = body["resolution"].as_str();
     let auto_export = body["auto_export"].as_bool().unwrap_or(true);
+    if flow && (!matches!(req_aspect.or(existing["aspect_ratio"].as_str()), Some("16:9" | "9:16"))
+        || !matches!(req_res.or(existing["resolution"].as_str()), Some("360p" | "720p"))) {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "Selecione 360p ou 720p, e 16:9 ou 9:16. O painel usa o download original do Flow."));
+    }
 
     let _ = state.db.with_conn(|c| {
         let _ = c.execute(
             "UPDATE projects SET script_text=?1, default_scene_duration=?2, target_duration_seconds=?3, updated_at=?4 WHERE id=?5",
             params![prompt, scene_dur, target_dur, now, id],
         );
+        if flow {
+            c.execute("UPDATE projects SET provider='flow_chrome' WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        }
         if let Some(ar) = req_aspect {
             let _ = c.execute("UPDATE projects SET aspect_ratio=?1 WHERE id=?2", params![ar, id]);
         }
@@ -450,7 +589,7 @@ async fn auto_produce(State(state): State<Arc<SharedState>>, AxPath(id): AxPath<
 
     let proj = state.db.build_project_detail(&id).map_err(|e| err_resp(StatusCode::NOT_FOUND, e))?;
     let cfg = state.cfg.read().unwrap().clone();
-    let plan_res = plan_with_gemini_or_fallback(&cfg, &proj, true, target_dur).await;
+    let plan_res = plan_with_gemini_or_fallback(&cfg, &proj, !flow, target_dur).await;
     if plan_res.scenes.is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, plan_res.note));
     }
@@ -467,7 +606,8 @@ async fn auto_produce(State(state): State<Arc<SharedState>>, AxPath(id): AxPath<
                 let _ = c.execute("UPDATE projects SET resolution=?1 WHERE id=?2", params![rs, id]);
             }
         }
-        let _ = c.execute("DELETE FROM scenes WHERE project_id=?1", params![id]);
+        let current: i64 = c.query_row("SELECT COUNT(*) FROM scenes WHERE project_id=?1", params![id], |row| row.get(0)).map_err(|e| e.to_string())?;
+        if current != 0 { return Err("Já existem cenas neste projeto.".to_string()); }
         for (idx, sc) in plan_res.scenes.iter().enumerate() {
             let sid = new_id("scn");
             let _ = c.execute(
@@ -497,7 +637,7 @@ async fn auto_produce(State(state): State<Arc<SharedState>>, AxPath(id): AxPath<
             params![if auto_export { 1 } else { 0 }, now, id],
         );
         Ok(())
-    });
+    }).map_err(|e| err_resp(StatusCode::CONFLICT, e))?;
 
     state.db.recompute_dependencies(&id);
     state.db.log_event(&id, &plan_res.note, "info", None, None);
@@ -934,14 +1074,38 @@ async fn download_export(State(state): State<Arc<SharedState>>, AxPath((id, eid)
     }
 }
 
-async fn serve_version(State(state): State<Arc<SharedState>>, AxPath((id, vid)): AxPath<(String, String)>) -> Response {
-    let path = state.db.with_conn(|c| {
-        c.query_row("SELECT file_path FROM scene_versions WHERE id=?1 AND project_id=?2", params![vid, id], |r| r.get::<_, String>(0))
-            .map_err(|e| e.to_string())
+async fn playback_file(path: String, request: axum::extract::Request) -> Response {
+    match tower_http::services::ServeFile::new(path).try_call(request).await {
+        Ok(file) => file.into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Não foi possível reproduzir o vídeo.").into_response(),
+    }
+}
+
+async fn preview_export(
+    State(state): State<Arc<SharedState>>, AxPath((id, eid)): AxPath<(String, String)>,
+    request: axum::extract::Request,
+) -> Response {
+    let path = state.db.with_conn(|db| {
+        db.query_row("SELECT output_path FROM exports WHERE id=?1 AND project_id=?2 AND status='concluido'",
+            params![eid, id], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())
     });
-    match path.ok().and_then(|p| std::fs::read(PathBuf::from(p)).ok()) {
-        Some(bytes) => (StatusCode::OK, [(header::CONTENT_TYPE, "video/mp4")], bytes).into_response(),
-        None => (StatusCode::NOT_FOUND, "Versão não encontrada.").into_response(),
+    match path {
+        Ok(path) => playback_file(path, request).await,
+        Err(_) => (StatusCode::NOT_FOUND, "Exportação concluída não encontrada.").into_response(),
+    }
+}
+
+async fn serve_version(
+    State(state): State<Arc<SharedState>>, AxPath((id, vid)): AxPath<(String, String)>,
+    request: axum::extract::Request,
+) -> Response {
+    let path = state.db.with_conn(|db| {
+        db.query_row("SELECT file_path FROM scene_versions WHERE id=?1 AND project_id=?2",
+            params![vid, id], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())
+    });
+    match path {
+        Ok(path) => playback_file(path, request).await,
+        Err(_) => (StatusCode::NOT_FOUND, "Versão não encontrada.").into_response(),
     }
 }
 

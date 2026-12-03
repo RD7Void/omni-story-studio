@@ -1,6 +1,7 @@
+import { StudioPlayer } from "./StudioPlayer";
 // frontend/src/components/ExportTab.tsx
 import React, { useState } from "react";
-import { CheckCircle2, Download, Film, AlertCircle } from "lucide-react";
+import { CheckCircle2, FolderOpen, Film, AlertCircle } from "lucide-react";
 import type { ProjectDetail, SystemStatus } from "../types";
 
 interface Props {
@@ -113,10 +114,11 @@ export const ExportTab: React.FC<Props> = ({ project, systemStatus, onExport }) 
                   </div>
 
                   {ex.status === "concluido" && (
-                    <a className="btn btn-primary btn-sm" href={ex.download_url} download={ex.filename}>
-                      <Download size={14} />
-                      Baixar MP4
-                    </a>
+                    <button type="button" className="btn btn-primary btn-sm" disabled={!window.ipc}
+                      onClick={() => window.ipc?.postMessage("reveal_export:" + project.id + ":" + ex.id)}>
+                      <FolderOpen size={14} />
+                      Mostrar na pasta
+                    </button>
                   )}
                 </div>
 
@@ -150,7 +152,7 @@ export const ExportTab: React.FC<Props> = ({ project, systemStatus, onExport }) 
                         <strong>{((ex.size_bytes || 0) / (1024 * 1024)).toFixed(2)} MB</strong>
                       </span>
                     </div>
-                    <video className="video-preview" controls src={ex.download_url} />
+                    <StudioPlayer key={ex.download_url.replace(/\/download$/, "/preview")} src={ex.download_url.replace(/\/download$/, "/preview")} label="Player de vídeo" />
                   </div>
                 )}
               </div>

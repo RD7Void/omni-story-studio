@@ -207,6 +207,7 @@ impl Db {
             .map_err(|e| format!("Falha ao inicializar schema SQLite: {e}"))?;
         // Migração segura para bancos já existentes
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN auto_export INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0", []);
         Ok(Self {
             conn: Mutex::new(conn),
         })

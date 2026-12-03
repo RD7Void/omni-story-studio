@@ -1,13 +1,15 @@
+import { StudioPlayer } from "./StudioPlayer";
 // frontend/src/components/ChatStudioTab.tsx
+import { FlowCredits } from "./FlowCredits";
+import PromptBar from "./PromptBar";
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowUp,
   CheckCircle2,
-  Download,
+  FolderOpen,
   Film,
   ImagePlus,
-  Loader2,
   RefreshCw,
   SlidersHorizontal,
   X,
@@ -32,6 +34,7 @@ interface Props {
   onSelectVersion: (sceneId: string, versionId: string) => Promise<void>;
   onOpenSettings: () => void;
   onOpenExport: () => void;
+  onImportSceneVideo: (sceneId: string, file: File) => Promise<void>;
 }
 
 function formatTimecode(seconds: number): string {
@@ -41,7 +44,19 @@ function formatTimecode(seconds: number): string {
   return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
+const JSON_EXAMPLE = JSON.stringify({
+  titulo: "A estação na neblina",
+  estilo: "cinematográfico realista; luz dourada ao amanhecer",
+  continuidade: "Mesmo rosto, roupa, mochila e cenário em todas as cenas.",
+  personagem: { nome: "Clara", aparencia: "mulher brasileira de 28 anos, cabelo castanho cacheado, casaco azul-marinho e mochila bege" },
+  cenas: [
+    { numero: 1, duracao_segundos: 15, prompt: "Clara caminha por uma estação antiga na neblina, para diante de um relógio e abre um mapa." },
+    { numero: 2, duracao_segundos: 15, prompt: "Continue da cena anterior: Clara vê uma marca no mapa e olha para a luz de um trem ao longe." }
+  ]
+}, null, 2);
+
 const STARTERS = [
+  { title: "Exemplo de JSON com 2 cenas", desc: "Personagem, continuidade e cenas de 15 segundos", prompt: JSON_EXAMPLE },
   {
     title: "Curta na estação ferroviária",
     desc: "Neblina ao amanhecer, personagem caminhando na plataforma e chegada do trem",
@@ -72,8 +87,14 @@ export const ChatStudioTab: React.FC<Props> = ({
   onSelectVersion,
   onOpenSettings,
   onOpenExport,
+  onImportSceneVideo,
 }) => {
   const [input, setInput] = useState("");
+  const [externalDraft, setExternalDraft] = useState<{ text: string; seq: number } | null>(null);
+  const injectDraft = (text: string) => {
+    setInput(text);
+    setExternalDraft((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }));
+  };
   const [durationSec, setDurationSec] = useState<number>(project?.default_scene_duration ?? 8);
   const [targetTotalSec, setTargetTotalSec] = useState<number | null>(project?.target_duration_seconds ?? 40);
   const [aspectRatio, setAspectRatio] = useState<string>(project?.aspect_ratio ?? "16:9");
@@ -84,16 +105,20 @@ export const ChatStudioTab: React.FC<Props> = ({
   const [sending, setSending] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const jsonInputRef = useRef<HTMLInputElement>(null);
+  const [jsonError, setJsonError] = useState("");
   const streamEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (project) {
+      setInput("");
+      setTargetTotalSec(project.target_duration_seconds ?? 40);
       setAspectRatio(project.aspect_ratio);
       setResolution(project.resolution);
       setDurationSec(project.default_scene_duration);
       setContinuationMode(project.scenes.length > 0 ? "continue" : "new_scene");
     }
-  }, [project?.id, project?.scenes.length]);
+  }, [project?.id]);
 
   useEffect(() => {
     streamEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -128,6 +153,8 @@ export const ChatStudioTab: React.FC<Props> = ({
         autoFullVideo,
       });
       setInput("");
+    } catch {
+      // O painel apresenta o erro e conserva o roteiro para nova tentativa.
     } finally {
       setSending(false);
     }
@@ -141,6 +168,7 @@ export const ChatStudioTab: React.FC<Props> = ({
     <div className="chat-layout">
       <div className="chat-stream">
         <div className="chat-column">
+          {project && <FlowCredits key={project.id} projectId={project.id} />}
           {providerStatus && !providerStatus.configured && (
             <div className="alert alert-danger row-between">
               <div className="row-gap">
@@ -179,7 +207,7 @@ export const ChatStudioTab: React.FC<Props> = ({
                   <button
                     key={st.title}
                     className="starter-card"
-                    onClick={() => setInput(st.prompt)}
+                    onClick={() => injectDraft(st.prompt)}
                   >
                     <span className="starter-title">{st.title}</span>
                     <span className="starter-desc">{st.desc}</span>
@@ -253,6 +281,16 @@ export const ChatStudioTab: React.FC<Props> = ({
                       </div>
 
                       <div className="row-gap">
+                        {project.provider === "flow_chrome" && scene.status === "falhou" && !av && (
+                          <label className="btn btn-sm">
+                            Importar MP4 da cena
+                            <input type="file" accept="video/mp4,.mp4" hidden onChange={event => {
+                              const file = event.target.files?.[0];
+                              if (file) void onImportSceneVideo(scene.id, file);
+                              event.target.value = "";
+                            }} />
+                          </label>
+                        )}
                         {scene.versions.length > 1 && (
                           <select
                             className="mini-select"
@@ -279,7 +317,7 @@ export const ChatStudioTab: React.FC<Props> = ({
 
                     {scene.status === "processando" && (
                       <div className="alert alert-purple">
-                        <Loader2 size={16} strokeWidth={1.5} className="spin" />
+                        <span className="lattice-loader" aria-hidden="true">{Array.from({length: 16}, (_, i) => <i key={i} style={{animationDelay: `${(i % 4 + Math.floor(i / 4)) * 0.10}s`}} />)}</span>
                         <span>
                           Processando cena no provedor. A API não fornece porcentagem intermediária; aguardando retorno
                           do vídeo.
@@ -302,7 +340,7 @@ export const ChatStudioTab: React.FC<Props> = ({
 
                     {av && (
                       <>
-                        <video className="chat-video" controls src={av.preview_url} />
+                        <StudioPlayer key={av.preview_url} src={av.preview_url} label="Player de vídeo" />
                         {av.continuity_notice && <div className="muted">{av.continuity_notice}</div>}
                       </>
                     )}
@@ -334,14 +372,12 @@ export const ChatStudioTab: React.FC<Props> = ({
                   )}
                 </div>
                 {latestExport.status === "concluido" && (
-                  <a
-                    className="btn btn-primary btn-sm"
-                    href={latestExport.download_url}
-                    download={latestExport.filename}
-                  >
-                    <Download size={14} strokeWidth={1.5} />
-                    Baixar MP4
-                  </a>
+                  <button type="button" className="btn btn-primary btn-sm"
+                    disabled={!window.ipc || !project}
+                    onClick={() => window.ipc?.postMessage("reveal_export:" + project?.id + ":" + latestExport.id)}>
+                    <FolderOpen size={14} strokeWidth={1.5} />
+                    Mostrar na pasta
+                  </button>
                 )}
               </div>
 
@@ -376,7 +412,7 @@ export const ChatStudioTab: React.FC<Props> = ({
                       {latestExport.has_audio ? "sim" : "não"}).
                     </span>
                   </div>
-                  <video className="chat-video" controls src={latestExport.download_url} />
+                  <StudioPlayer key={latestExport.download_url.replace(/\/download$/, "/preview")} src={latestExport.download_url.replace(/\/download$/, "/preview")} label="Player de vídeo" />
                 </>
               )}
             </div>
@@ -385,9 +421,9 @@ export const ChatStudioTab: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Composer estilo chat de IA na base */}
+      {/* Composer oficial React Bits PromptBar na base */}
       <div className="composer-wrap">
-        <div className="composer-box">
+        <div style={{ maxWidth: 820, width: "100%", margin: "0 auto", display: "flex", flexDirection: "column", gap: 8 }}>
           {refImages.length > 0 && (
             <div className="composer-attachments">
               {refImages.map((img) => (
@@ -409,53 +445,139 @@ export const ChatStudioTab: React.FC<Props> = ({
             </div>
           )}
 
-          <textarea
-            className="composer-textarea"
+          {jsonError && <div className="alert alert-danger" role="alert">{jsonError}</div>}
+
+          <input
+            ref={jsonInputRef}
+            type="file"
+            accept=".json,application/json"
+            hidden
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                try {
+                  const parsed: unknown = JSON.parse(await file.text());
+                  injectDraft(JSON.stringify(parsed, null, 2));
+                  setJsonError("");
+                } catch {
+                  setJsonError("JSON inválido. Verifique o arquivo e tente novamente.");
+                }
+              }
+              e.target.value = "";
+            }}
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".png,.jpg,.jpeg,.webp"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onUploadRefImage(f);
+              e.target.value = "";
+            }}
+          />
+
+          <PromptBar
+            width="100%"
+            background="#19191b"
+            color="#ededed"
+            menuBackground="#232325"
+            sparkColor="#8b5cf6"
+            radius={16}
+            maxRows={6}
+            busy={sending}
+            externalDraft={externalDraft}
             placeholder={
               project && project.scenes.length > 0
                 ? "Descreva a continuação da história ou a próxima cena..."
                 : "Descreva a primeira cena ou cole seu roteiro completo..."
             }
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                handleSubmit(!project || project.scenes.length === 0 || looksLikeScript);
+            sources={[
+              {
+                key: "ref-image",
+                name: supportsRefImages ? `Imagem de referência (${refImages.length}/${maxRefImages})` : "Imagem indisponível",
+                description: "Anexar PNG, JPG ou WEBP como referência visual",
+                icon: <ImagePlus size={15} strokeWidth={1.6} />,
+                attach: true,
+              },
+            ]}
+            commands={[
+              { key: "roteiro", name: "/roteiro", description: "Dividir roteiro completo em cenas contínuas" },
+              { key: "cena", name: "/cena", description: "Adicionar uma nova cena ao projeto" },
+              { key: "json", name: "/json", description: "Inserir modelo de roteiro em JSON" },
+            ]}
+            models={[
+              { key: "16:9|720p", name: "16:9 · 720p", tag: "Horizontal" },
+              { key: "9:16|720p", name: "9:16 · 720p", tag: "Reels" },
+              { key: "16:9|1080p", name: "16:9 · 1080p", tag: "Full HD" },
+              { key: "9:16|1080p", name: "9:16 · 1080p", tag: "Reels HD" },
+              { key: "16:9|4k", name: "16:9 · 4K", tag: "Ultra HD" },
+              { key: "9:16|4k", name: "9:16 · 4K", tag: "Reels 4K" },
+            ]}
+            defaultModel={`${aspectRatio}|${resolution}`}
+            efforts={["5s", "8s", "10s", "12s", "15s"]}
+            defaultEffort={`${durationSec}s`}
+            onEffortChange={(eff: string) => {
+              const n = parseInt(eff, 10);
+              if (!Number.isNaN(n)) setDurationSec(n);
+            }}
+            onAttach={() => {
+              if (supportsRefImages && refImages.length < maxRefImages) {
+                fileInputRef.current?.click();
+              }
+            }}
+            onSend={async (text: string, meta) => {
+              const trimmed = (text || "").trim();
+              if (!trimmed) return;
+              if (trimmed === "/json") {
+                injectDraft(JSON_EXAMPLE);
+                return;
+              }
+              const modelKey = meta?.model?.key || `${aspectRatio}|${resolution}`;
+              const [ar, res] = modelKey.split("|");
+              const nextAr = ar || aspectRatio;
+              const nextRes = res || resolution;
+              const nextDur = parseInt(meta?.effort || "", 10) || durationSec;
+              setAspectRatio(nextAr);
+              setResolution(nextRes);
+              setDurationSec(nextDur);
+              const cleaned = trimmed.replace(/^\/(?:roteiro|cena)\s*/i, "");
+              const isSingle = trimmed.toLowerCase().startsWith("/cena");
+              setSending(true);
+              try {
+                await onSendScenePrompt({
+                  prompt: cleaned || trimmed,
+                  durationSec: nextDur,
+                  targetTotalSec,
+                  continuationMode: project && project.scenes.length > 0 ? continuationMode : "new_scene",
+                  aspectRatio: nextAr,
+                  resolution: supportedResolutions.includes(nextRes) ? nextRes : supportedResolutions[0],
+                  autoFullVideo: !isSingle,
+                });
+              } finally {
+                setSending(false);
               }
             }}
           />
 
-          <div className="composer-bar">
+          <div className="row-between" style={{ paddingInline: 4 }}>
             <div className="composer-controls">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".png,.jpg,.jpeg,.webp"
-                style={{ display: "none" }}
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) onUploadRefImage(f);
-                  e.target.value = "";
-                }}
-              />
+              <button type="button" className="btn btn-sm" onClick={() => jsonInputRef.current?.click()}>
+                Importar JSON
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => injectDraft(JSON_EXAMPLE)}>
+                Exemplo JSON
+              </button>
               <button
                 type="button"
                 className="btn btn-sm"
                 disabled={!supportsRefImages || refImages.length >= maxRefImages}
-                title={
-                  supportsRefImages
-                    ? `Anexar imagem de referência (até ${maxRefImages} nesta API)`
-                    : "O provedor selecionado não aceita imagens de referência"
-                }
                 onClick={() => fileInputRef.current?.click()}
               >
                 <ImagePlus size={14} strokeWidth={1.5} />
-                {supportsRefImages
-                  ? `Imagem (${refImages.length}/${maxRefImages})`
-                  : "Imagem indisponível"}
+                {supportsRefImages ? `Imagem (${refImages.length}/${maxRefImages})` : "Imagem indisponível"}
               </button>
-
               <select
                 className="mini-select"
                 aria-label="Duração total desejada"
@@ -471,44 +593,6 @@ export const ChatStudioTab: React.FC<Props> = ({
                 <option value={90}>Total: 90s</option>
                 <option value={120}>Total: 120s</option>
               </select>
-
-              <select
-                className="mini-select"
-                aria-label="Duração por cena"
-                title="Duração de cada cena"
-                value={durationSec}
-                onChange={(e) => setDurationSec(Number(e.target.value))}
-              >
-                <option value={5}>Cena: 5s</option>
-                <option value={8}>Cena: 8s</option>
-                <option value={10}>Cena: 10s</option>
-                <option value={12}>Cena: 12s</option>
-                <option value={15}>Cena: 15s</option>
-              </select>
-
-              <select
-                className="mini-select"
-                aria-label="Proporção"
-                value={aspectRatio}
-                onChange={(e) => setAspectRatio(e.target.value)}
-              >
-                <option value="16:9">16:9</option>
-                <option value="9:16">9:16</option>
-              </select>
-
-              <select
-                className="mini-select"
-                aria-label="Resolução"
-                value={resolution}
-                onChange={(e) => setResolution(e.target.value)}
-              >
-                {supportedResolutions.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-
               {project && project.scenes.length > 0 && (
                 <select
                   className="mini-select"
@@ -524,33 +608,12 @@ export const ChatStudioTab: React.FC<Props> = ({
               )}
             </div>
 
-            <div className="row-gap">
-              {project && project.scenes.some((s) => s.active_version) && (
-                <button type="button" className="btn btn-sm" onClick={onOpenExport}>
-                  <Film size={14} strokeWidth={1.5} />
-                  Exportar MP4
-                </button>
-              )}
-              {project && project.scenes.length > 0 && !looksLikeScript && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={!input.trim() || sending}
-                  onClick={() => handleSubmit(false)}
-                >
-                  + 1 cena
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={!input.trim() || sending}
-                onClick={() => handleSubmit(true)}
-              >
-                <ArrowUp size={14} strokeWidth={1.75} />
-                {isConfigured ? "Gerar vídeo completo" : "Planejar vídeo"}
+            {project && project.scenes.some((s) => s.active_version) && (
+              <button type="button" className="btn btn-sm" onClick={onOpenExport}>
+                <Film size={14} strokeWidth={1.5} />
+                Exportar MP4
               </button>
-            </div>
+            )}
           </div>
         </div>
       </div>

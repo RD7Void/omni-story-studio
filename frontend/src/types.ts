@@ -60,6 +60,7 @@ export interface SystemStatus {
   active_provider: string;
   active_provider_status: ProviderStatus;
   providers: ProviderStatus[];
+  flow_connected?: boolean;
   media_tools: {
     ffmpeg_available: boolean;
     ffprobe_available: boolean;
@@ -216,6 +217,7 @@ export interface ExportItem {
 }
 
 export interface ProjectSummary {
+  archived?: boolean;
   id: string;
   title: string;
   status: string;

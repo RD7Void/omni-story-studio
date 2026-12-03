@@ -1070,3 +1070,89 @@ code,
   from { width: 0%; }
   to { width: 100%; }
 }
+
+/* Rolagem e indicador de produção */
+* { scrollbar-width: thin; scrollbar-color: #6344a5 #19191b; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: #19191b; }
+*::-webkit-scrollbar-thumb { background: #6344a5; border-radius: 8px; border: 2px solid #19191b; }
+.lattice-loader { display: grid; grid-template-columns: repeat(4, 5px); gap: 3px; flex: none; }
+.lattice-loader i { width: 5px; height: 5px; border-radius: 1px; background: #bda0ff; animation: lattice-wave 1.4s ease-in-out infinite; }
+@keyframes lattice-wave { 0%, 100% { opacity: .16; } 45% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .lattice-loader i { animation: none; opacity: .8; } }
+
+.context-menu { position: fixed; z-index: 9999; width: 160px; padding: 5px; border: 1px solid var(--hairline-strong); border-radius: 9px; background: #232325; box-shadow: 0 12px 35px #0009; }
+.context-menu button { display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 5px; text-align: left; background: transparent; cursor: pointer; }
+.context-menu button:hover:not(:disabled) { background: var(--bg-hover); }
+.context-menu button:disabled { opacity: .4; }
+
+/* Recolhimento da barra lateral e controles do estúdio. */
+.app-shell { grid-template-columns: 260px minmax(0, 1fr); }
+.app-shell.sidebar-collapsed { grid-template-columns: 62px minmax(0, 1fr); }
+.sidebar-project-filter { display: flex; align-items: center; justify-content: space-between; }
+.sidebar-project-filter .sidebar-section-label { padding: 0 8px; }
+.thread-symbol { flex-shrink: 0; }
+.thread-title { flex: 1; }
+.sidebar-collapsed .sidebar { padding-inline: 8px; gap: 10px; }
+.sidebar-collapsed .brand-row,
+.sidebar-collapsed .sidebar-project-filter,
+.sidebar-collapsed .thread-item,
+.sidebar-collapsed .nav-btn { justify-content: center; padding-inline: 0; }
+.sidebar-collapsed :is(.brand-wordmark,.sidebar-section-label,.sidebar-text,.thread-title,.thread-item .mono,.sidebar-footer,.thread-list > .muted) { display: none; }
+.chat-context-menu { width: 175px; }
+.chat-context-menu button { display: flex; gap: 8px; align-items: center; }
+.chat-delete-action { color: #ffadba; }
+.chat-delete-dialog { max-width: min(410px, 90vw); background: var(--bg-raised); color: var(--text-primary); border: 1px solid var(--hairline-strong); border-radius: 14px; padding: 20px; }
+.chat-delete-dialog::backdrop { background: #0009; }
+.chat-delete-dialog h2 { margin: 0; font-size: 19px; }
+.chat-delete-dialog .row-gap { justify-content: flex-end; margin-top: 20px; }
+.chat-delete-confirm { background: #a92b48; }
+
+.studio-player { border-radius: 12px; overflow: hidden; background: #101014; border: 1px solid var(--hairline); }
+.studio-player-screen { display: grid; place-items: center; position: relative; background: #09090b; }
+.studio-player video { display: block; width: 100%; max-height: min(58vh, 540px); object-fit: contain; }
+.studio-player-center { position: absolute; display: grid; place-items: center; width: 56px; height: 56px; border: 1px solid #d9c7ff77; border-radius: 50%; color: white; background: #6738c9eb; cursor: pointer; }
+.studio-player-controls { display: flex; align-items: center; gap: 10px; padding: 9px 12px; background: #1b1923; }
+.studio-player-controls .btn { flex: none; padding-inline: 8px; }
+.studio-player-controls input[type="range"] { flex: 1; min-width: 42px; accent-color: #ae8aff; cursor: pointer; }
+.studio-player-controls .studio-player-volume { flex: 0 1 70px; max-width: 70px; }
+.studio-player-time { white-space: nowrap; font-size: 11px; }
+.studio-player-error { padding: 8px 12px; color: #ffadba; }
+.studio-player:fullscreen { display: flex; flex-direction: column; }
+.studio-player:fullscreen .studio-player-screen { flex: 1; min-height: 0; }
+.studio-player:fullscreen video { max-height: 100%; height: 100%; }
+
+.studio-player { border-color: #b38dff38; box-shadow: 0 8px 24px #05040866; }
+.studio-player-controls { background: linear-gradient(135deg, #231a32, #17151e 70%); }
+.studio-player-play { color: white; background: #613bc0; border-color: #ba9aff66; }
+.studio-player-play:hover:not(:disabled) { background: #784ae2; }
+.studio-player-center { box-shadow: 0 8px 24px #100725c0; transition: background 120ms, transform 120ms; }
+.studio-player-center:hover { background: #784ae2; transform: scale(1.06); }
+.studio-player-progress { appearance: none; height: 6px; border-radius: 999px; background: linear-gradient(to right, #b48bff var(--played), #4c435a var(--played)); }
+.studio-player-progress::-webkit-slider-thumb { appearance: none; width: 13px; height: 13px; border-radius: 50%; background: #e4d7ff; border: 2px solid #9065ea; }
+.studio-player-controls :focus-visible, .studio-player-center:focus-visible { outline: 2px solid #c9aeff; outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .studio-player-center { transition: none; } }
+
+
+/* Bloqueia seleção de texto no painel, permitindo apenas mensagens do chat e campos editáveis */
+html,
+body,
+.app-shell,
+.sidebar,
+.custom-titlebar,
+button,
+nav {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea,
+[contenteditable="true"],
+.msg-user-text,
+.chat-selectable,
+.msg-assistant .alert,
+.msg-assistant .muted {
+  user-select: text;
+  -webkit-user-select: text;
+}

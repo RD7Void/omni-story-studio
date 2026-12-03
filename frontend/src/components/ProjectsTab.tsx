@@ -1,5 +1,5 @@
 // frontend/src/components/ProjectsTab.tsx
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Copy, Film, FolderOpen, Plus, Trash2 } from "lucide-react";
 import type { ProjectSummary } from "../types";
 
@@ -36,6 +36,25 @@ export const ProjectsTab: React.FC<Props> = ({
   const [newTitle, setNewTitle] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const [renameTarget, setRenameTarget] = useState<ProjectSummary | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const renameDialogRef = useRef<HTMLDialogElement>(null);
+
+  const [deleteTarget, setDeleteTarget] = useState<ProjectSummary | null>(null);
+  const deleteDialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dlg = renameDialogRef.current;
+    if (renameTarget && dlg && !dlg.open) dlg.showModal();
+    if (!renameTarget && dlg?.open) dlg.close();
+  }, [renameTarget]);
+
+  useEffect(() => {
+    const dlg = deleteDialogRef.current;
+    if (deleteTarget && dlg && !dlg.open) dlg.showModal();
+    if (!deleteTarget && dlg?.open) dlg.close();
+  }, [deleteTarget]);
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     const title = newTitle.trim() || `Novo Vídeo ${projects.length + 1}`;
@@ -43,6 +62,29 @@ export const ProjectsTab: React.FC<Props> = ({
     try {
       await onCreate(title);
       setNewTitle("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmRename = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renameTarget || !renameValue.trim()) return;
+    setBusy(true);
+    try {
+      await onRename(renameTarget.id, renameValue.trim());
+      setRenameTarget(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setBusy(true);
+    try {
+      await onDelete(deleteTarget.id);
+      setDeleteTarget(null);
     } finally {
       setBusy(false);
     }
@@ -97,7 +139,7 @@ export const ProjectsTab: React.FC<Props> = ({
                 <div
                   key={p.id}
                   className="card-item"
-                  style={isSelected ? { borderColor: "var(--purple-500)" } : undefined}
+                  style={isSelected ? { borderColor: "var(--accent)" } : undefined}
                 >
                   <div className="row-between">
                     <div>
@@ -121,24 +163,22 @@ export const ProjectsTab: React.FC<Props> = ({
                       </button>
                       <button
                         className="btn btn-sm"
+                        type="button"
                         onClick={() => {
-                          const renamed = window.prompt("Novo título do projeto:", p.title);
-                          if (renamed && renamed.trim()) onRename(p.id, renamed.trim());
+                          setRenameTarget(p);
+                          setRenameValue(p.title);
                         }}
                       >
                         Renomear
                       </button>
-                      <button className="btn btn-sm" onClick={() => onDuplicate(p.id)} title="Duplicar projeto">
+                      <button className="btn btn-sm" type="button" onClick={() => onDuplicate(p.id)} title="Duplicar projeto">
                         <Copy size={14} />
                         Duplicar
                       </button>
                       <button
                         className="btn btn-danger btn-sm"
-                        onClick={() => {
-                          if (window.confirm(`Excluir o projeto "${p.title}" e seus arquivos?`)) {
-                            onDelete(p.id);
-                          }
-                        }}
+                        type="button"
+                        onClick={() => setDeleteTarget(p)}
                         title="Excluir projeto"
                       >
                         <Trash2 size={14} />
@@ -151,6 +191,60 @@ export const ProjectsTab: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      <dialog
+        ref={renameDialogRef}
+        className="chat-delete-dialog"
+        onCancel={(e) => {
+          if (busy) e.preventDefault();
+          else setRenameTarget(null);
+        }}
+      >
+        <form onSubmit={confirmRename}>
+          <h2>Renomear projeto</h2>
+          <p className="muted" style={{ marginTop: 8, marginBottom: 12 }}>
+            Informe o novo título para este projeto.
+          </p>
+          <input
+            className="input"
+            autoFocus
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            placeholder="Título do projeto"
+          />
+          <div className="row-gap">
+            <button type="button" className="btn" disabled={busy} onClick={() => setRenameTarget(null)}>
+              Cancelar
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={busy || !renameValue.trim()}>
+              {busy ? "Salvando..." : "Salvar"}
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog
+        ref={deleteDialogRef}
+        className="chat-delete-dialog"
+        onCancel={(e) => {
+          if (busy) e.preventDefault();
+          else setDeleteTarget(null);
+        }}
+      >
+        <h2>Deletar projeto</h2>
+        <p className="muted" style={{ marginTop: 10 }}>
+          Tem certeza que deseja deletar <strong>{deleteTarget?.title}</strong> e todos os seus arquivos? Esta ação não
+          pode ser desfeita.
+        </p>
+        <div className="row-gap">
+          <button type="button" className="btn" disabled={busy} onClick={() => setDeleteTarget(null)}>
+            Cancelar
+          </button>
+          <button type="button" className="btn chat-delete-confirm" disabled={busy} onClick={confirmDelete}>
+            {busy ? "Deletando..." : "Confirmar"}
+          </button>
+        </div>
+      </dialog>
     </div>
   );
 };

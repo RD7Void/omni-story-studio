@@ -19,6 +19,9 @@ pub struct ProviderError {
 }
 
 pub struct GenerationRequest {
+    pub project_id: String,
+    pub flow_asset: String,
+    pub flow_prior_duration: f64,
     pub scene_index: i64,
     pub scene_title: String,
     pub prompt: String,
@@ -49,6 +52,20 @@ pub struct GenerationResult {
 
 pub fn provider_status_json(cfg: &AppConfig, provider_id: &str) -> Value {
     match provider_id {
+        "flow_chrome" => json!({
+            "provider_id": "flow_chrome",
+            "display_name": "Google Flow no Chrome",
+            "state": "pronto",
+            "configured": crate::flow::script().is_some(),
+            "is_demo": false,
+            "active_model_id": "flow-agent",
+            "summary": "Use a sessão do Flow no Chrome e aprove os créditos quando solicitado.",
+            "capabilities": {
+                "supports_reference_images": true, "max_reference_images": 6,
+                "supported_resolutions": ["360p", "720p"],
+                "supported_aspect_ratios": ["16:9", "9:16"]
+            }
+        }),
         "google_cloud" => {
             let has_proj = !cfg.google_cloud_project.is_empty();
             let creds_ok = !cfg.google_application_credentials.is_empty()
@@ -233,6 +250,7 @@ pub fn provider_status_json(cfg: &AppConfig, provider_id: &str) -> Value {
 
 pub fn all_provider_statuses(cfg: &AppConfig) -> Vec<Value> {
     vec![
+        provider_status_json(cfg, "flow_chrome"),
         provider_status_json(cfg, "gemini_api"),
         provider_status_json(cfg, "google_cloud"),
         provider_status_json(cfg, "demo_local"),
@@ -306,6 +324,73 @@ pub async fn execute_generation(
     provider_id: &str,
     req: GenerationRequest,
 ) -> Result<GenerationResult, ProviderError> {
+    if provider_id == "flow_chrome" {
+        if !matches!(req.aspect_ratio.as_str(), "16:9" | "9:16") || !matches!(req.resolution.as_str(), "360p" | "720p") {
+            return Err(ProviderError {
+                message: "O download original do Flow aceita 360p ou 720p, em 16:9 ou 9:16. Escolha esses valores antes de gerar.".into(),
+                retryable: false,
+            });
+        }
+        let extending = req.operation_mode == "flow_extend";
+        let mut source = req.previous_interaction_id.clone();
+        let mut previous = req.source_video_path.clone();
+        let mut prior_duration = req.flow_prior_duration;
+        let pieces = if extending && req.duration_sec > 10 {
+            vec![req.duration_sec / 2, req.duration_sec - req.duration_sec / 2]
+        } else {
+            vec![req.duration_sec]
+        };
+        let fail = |message: String| ProviderError { message, retryable: false };
+        let mut final_asset = None;
+        let expected = crate::media::resolution_dims(&req.aspect_ratio, &req.resolution);
+        for (index, seconds) in pieces.iter().enumerate() {
+            let asset = format!("{}-{}", req.flow_asset, index + 1);
+            let raw = req.output_path.with_extension(format!("flow-{}.mp4", index + 1));
+            if !raw.is_file() {
+                crate::flow::request(json!({
+                    "command": "generate", "project": req.project_id, "index": req.scene_index,
+                    "prompt": if pieces.len() == 1 { req.prompt.clone() } else {
+                        format!("Parte {} de {} da mesma cena. {}", index + 1, pieces.len(), req.prompt)
+                    },
+                    "duration": seconds, "aspect": req.aspect_ratio, "resolution": req.resolution,
+                    "references": req.reference_image_paths, "asset": asset, "source": source, "prior": prior_duration,
+                    "output": raw, "status": cfg.projects_dir().join(&req.project_id).join("flow-credits.json"),
+                    "timeout": req.timeout_seconds.clamp(180, 900)
+                })).await.map_err(fail)?;
+            }
+            let info = crate::media::probe_media(cfg, &raw);
+            let expected_duration = prior_duration + *seconds as f64;
+            if !info.playable || (info.width, info.height) != expected || (info.duration_sec - expected_duration).abs() > 0.55 {
+                return Err(fail(format!(
+                    "O Flow retornou {:.2}s em {}×{}. Esperado: {:.2}s em {}×{}. O clipe ficou salvo para conferência.",
+                    info.duration_sec, info.width, info.height, expected_duration, expected.0, expected.1)));
+            }
+            if let Some(original) = previous.as_ref().filter(|_| extending) {
+                crate::media::verify_flow_prefix(cfg, original, &raw, prior_duration).map_err(fail)?;
+            }
+            prior_duration = info.duration_sec;
+            previous = Some(raw);
+            source = Some(asset.clone());
+            final_asset = Some(asset);
+        }
+        let raw = previous.ok_or_else(|| fail("Nenhum clipe do Flow recebido.".into()))?;
+        if extending {
+            let (_, cut, _) = crate::media::extract_extension_delta(cfg, &raw, req.flow_prior_duration, &req.output_path)
+                .map_err(fail)?;
+            let delta = crate::media::probe_media(cfg, &req.output_path);
+            if !cut || !delta.playable || (delta.duration_sec - req.duration_sec as f64).abs() > 0.55 {
+                return Err(fail("A extensão foi preservada, mas o recorte do trecho novo não passou na validação.".into()));
+            }
+        } else {
+            std::fs::copy(&raw, &req.output_path).map_err(|e| fail(e.to_string()))?;
+        }
+        return Ok(GenerationResult {
+            output_path: req.output_path, provider_id: provider_id.into(), model_id: "flow-agent".into(),
+            operation_mode: req.operation_mode, interaction_id: final_asset, includes_prior_segment: false,
+            continuity_notice: if extending { "Extensão do clipe anterior. Só o trecho novo entra na montagem.".into() }
+                else { "Clipe original gerado no Flow.".into() },
+        });
+    }
     if provider_id == "demo_local" {
         if !cfg.allow_demo_mode {
             return Err(ProviderError {

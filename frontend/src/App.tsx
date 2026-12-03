@@ -1,6 +1,7 @@
 // frontend/src/App.tsx
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Archive, PanelLeftClose, PanelLeftOpen, LogIn, Sparkles, Trash2,
   Download,
   FileText,
   FolderKanban,
@@ -37,16 +38,68 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: React.ReactNode; needsP
 ];
 
 export default function App() {
+  const [sidebarClosed, setSidebarClosed] = useState(() => localStorage.getItem("studio-sidebar-closed") === "true");
+  const [uiScale, setUiScale] = useState(() => {
+    const saved = Number(localStorage.getItem("studio-ui-scale"));
+    return Number.isFinite(saved) && saved >= 0.75 && saved <= 1.35 ? saved : 1.0;
+  });
+  const [flowConnectedLocal, setFlowConnectedLocal] = useState(false);
+  const [archivedView, setArchivedView] = useState(false);
+  const [chatMenu, setChatMenu] = useState<{ project: ProjectSummary; x: number; y: number } | null>(null);
+  const [deleteChat, setDeleteChat] = useState<ProjectSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    localStorage.setItem("studio-sidebar-closed", String(sidebarClosed));
+  }, [sidebarClosed]);
+
+  useEffect(() => {
+    localStorage.setItem("studio-ui-scale", String(uiScale));
+    (document.documentElement.style as CSSStyleDeclaration & { zoom?: string }).zoom = String(uiScale);
+  }, [uiScale]);
+
+  useEffect(() => {
+    const dialog = deleteDialog.current;
+    if (deleteChat && dialog && !dialog.open) dialog.showModal();
+    if (!deleteChat && dialog?.open) dialog.close();
+  }, [deleteChat]);
+
+  useEffect(() => {
+    const close = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest(".chat-context-menu")) setChatMenu(null);
+    };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setChatMenu(null); };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", escape);
+    };
+  }, []);
+
   const [showSplash, setShowSplash] = useState(true);
   const [tab, setTab] = useState<TabId>("estudio");
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [activeProject, setActiveProject] = useState<ProjectDetail | null>(null);
+  const selectedProject = useRef<string | null>(null);
   const [toast, setToast] = useState<{ kind: "info" | "error" | "success" | "warning"; text: string } | null>(null);
 
   const showToast = useCallback((kind: "info" | "error" | "success" | "warning", text: string) => {
     setToast({ kind, text });
   }, []);
+
+  useEffect(() => {
+    const onError = (event: Event) => showToast("error", (event as CustomEvent<string>).detail || "Não foi possível abrir o Chrome.");
+    const onFlowConnected = () => setFlowConnectedLocal(true);
+    window.addEventListener("desktop-error", onError);
+    window.addEventListener("flow-connected", onFlowConnected);
+    return () => {
+      window.removeEventListener("desktop-error", onError);
+      window.removeEventListener("flow-connected", onFlowConnected);
+    };
+  }, [showToast]);
 
   const refreshSystem = useCallback(async () => {
     try {
@@ -69,10 +122,11 @@ export default function App() {
   }, [showToast]);
 
   const loadProject = useCallback(
-    async (id: string) => {
+    async (id: string, select = true) => {
+      if (select) selectedProject.current = id;
       try {
         const detail = await api.getProject(id);
-        setActiveProject(detail);
+        if (selectedProject.current === id) setActiveProject(detail);
       } catch (err) {
         showToast("error", (err as Error).message);
       }
@@ -83,9 +137,8 @@ export default function App() {
   useEffect(() => {
     refreshSystem();
     refreshProjects().then((list) => {
-      if (list.length > 0) {
-        loadProject(list[0].id);
-      }
+      const first = list.find(project => !project.archived);
+      if (first) loadProject(first.id);
     });
   }, [refreshSystem, refreshProjects, loadProject]);
 
@@ -96,11 +149,27 @@ export default function App() {
     );
     if (!hasActiveJobs) return;
     const timer = window.setInterval(() => {
-      loadProject(activeProject.id);
+      loadProject(activeProject.id, false);
       refreshProjects();
     }, 1800);
     return () => window.clearInterval(timer);
   }, [activeProject, loadProject, refreshProjects]);
+
+  const changeChat = async (project: ProjectSummary, action: "archive" | "delete") => {
+    try {
+      if (action === "archive") await api.setProjectArchived(project.id, !project.archived);
+      else await api.deleteProject(project.id);
+      if (selectedProject.current === project.id) {
+        selectedProject.current = null;
+        setActiveProject(null);
+        setTab("estudio");
+      }
+      await refreshProjects();
+      showToast("success", action === "delete" ? "Chat excluído." : project.archived ? "Chat restaurado." : "Chat arquivado.");
+    } catch (err) {
+      showToast("error", (err as Error).message);
+    }
+  };
 
   const ensureActiveProject = async (
     fallbackTitle: string,
@@ -115,6 +184,7 @@ export default function App() {
       resolution,
       default_scene_duration: durationSec,
     });
+    selectedProject.current = created.id;
     setActiveProject(created);
     await refreshProjects();
     return created;
@@ -125,7 +195,8 @@ export default function App() {
       const created = await api.createProject({
         title: `Novo vídeo ${projects.length + 1}`,
       });
-      setActiveProject(created);
+      selectedProject.current = created.id;
+    setActiveProject(created);
       await refreshProjects();
       setTab("estudio");
       showToast("success", "Novo vídeo pronto para receber cenas ou roteiro");
@@ -151,57 +222,21 @@ export default function App() {
         opts.durationSec
       );
 
-      if (opts.autoFullVideo) {
-        const res = await api.autoProduce(proj.id, {
-          prompt: opts.prompt,
-          target_duration_seconds: opts.targetTotalSec,
-          scene_duration_sec: opts.durationSec,
-          aspect_ratio: opts.aspectRatio,
-          resolution: opts.resolution,
-          auto_export: true,
-        });
-        setActiveProject(res.project);
-        await refreshProjects();
-        if (res.provider_configured) {
-          showToast(
-            "success",
-            `${res.enqueued_jobs.length} cena(s) na fila — o MP4 final será montado automaticamente ao concluir`
-          );
-        } else {
-          showToast("warning", `${res.note} Configure o provedor em Configurações para gerar`);
-        }
-        return;
-      }
-
-      const activeProviderId = proj.provider || systemStatus?.active_provider || "gemini_api";
-      const isConfigured = Boolean(
-        systemStatus?.providers.find((p) => p.provider_id === activeProviderId)?.configured
-      );
-
-      const sceneNum = proj.scenes.length + 1;
-      const shortTitle = opts.prompt.split("\n")[0].slice(0, 56);
-      const updated = await api.createScene(proj.id, {
-        title: `Cena ${sceneNum} — ${shortTitle}`,
-        script_excerpt: opts.prompt,
-        visual_description: opts.prompt,
+      const response = await api.autoProduce(proj.id, {
+        provider: "flow_chrome",
         prompt: opts.prompt,
-        planned_duration_sec: opts.durationSec,
-        continuation_mode: opts.continuationMode,
+        scene_duration_sec: opts.durationSec,
+        target_duration_seconds: opts.autoFullVideo ? opts.targetTotalSec : null,
+        aspect_ratio: opts.aspectRatio,
+        resolution: opts.resolution,
+        auto_export: true,
       });
-      setActiveProject(updated);
+      if (selectedProject.current === proj.id) setActiveProject(response.project);
       await refreshProjects();
-
-      if (isConfigured) {
-        const newest = updated.scenes[updated.scenes.length - 1];
-        if (newest) {
-          const started = await api.regenerateScene(proj.id, newest.id);
-          setActiveProject(started.project);
-        }
-      } else {
-        showToast("warning", "Cena salva no estúdio. Configure o provedor em Configurações para gerar");
-      }
+      showToast("info", `${response.enqueued_jobs.length} cena(s) na fila do Flow. Acompanhe a aprovação de créditos no painel.`);
     } catch (err) {
       showToast("error", (err as Error).message);
+      throw err;
     }
   };
 
@@ -252,43 +287,82 @@ export default function App() {
         }
       />
 
-      <div className="app-shell" style={{ flex: 1, minHeight: 0, height: "auto" }}>
-      <aside className="sidebar" style={{ height: "100%" }}>
+      <div className={"app-shell" + (sidebarClosed ? " sidebar-collapsed" : "")} style={{ flex: 1, minHeight: 0, height: "auto" }}>
+      <aside id="studio-sidebar" className="sidebar" style={{ height: "100%" }}>
         <div className="brand-row">
           <span className="brand-wordmark">Omni Story Studio</span>
-          <button
-            className="btn btn-sm"
-            onClick={handleQuickCreateVideo}
-            title="Novo vídeo"
-            aria-label="Novo vídeo"
-          >
-            <Plus size={14} strokeWidth={1.75} />
+          <button className="btn btn-sm sidebar-toggle" type="button" aria-controls="studio-sidebar"
+            aria-expanded={!sidebarClosed} title={sidebarClosed ? "Expandir barra lateral" : "Recolher barra lateral"}
+            aria-label={sidebarClosed ? "Expandir barra lateral" : "Recolher barra lateral"}
+            onClick={() => setSidebarClosed(value => !value)}>
+            {sidebarClosed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
           </button>
         </div>
 
-        <button className="btn btn-primary" style={{ width: "100%" }} onClick={handleQuickCreateVideo}>
+        <button className="btn btn-primary" style={{ width: "100%" }} onClick={handleQuickCreateVideo} aria-label="Criar vídeo" title="Criar vídeo">
           <Plus size={15} strokeWidth={1.75} />
-          Criar vídeo
+          <span className="sidebar-text">Criar vídeo</span>
         </button>
 
-        <div className="sidebar-section-label">Vídeos</div>
+        <button className="btn" aria-label="Abrir Google Flow" title="Abrir Google Flow" onClick={() => {
+          if (window.ipc) window.ipc.postMessage("open_flow");
+          else showToast("warning", "Abra o aplicativo desktop para usar o Flow integrado.");
+        }}><Sparkles size={15} /><span className="sidebar-text">Abrir Google Flow</span></button>
+        <button
+          className="btn btn-sm"
+          title={flowConnectedLocal || systemStatus?.flow_connected ? "Conectado ao Flow pelo Chrome" : "Entrar no Flow pelo Chrome"}
+          aria-label={flowConnectedLocal || systemStatus?.flow_connected ? "Conectado" : "Entrar no Flow pelo Chrome"}
+          onClick={() => window.ipc?.postMessage("login_flow")}
+        >
+          {flowConnectedLocal || systemStatus?.flow_connected ? (
+            <>
+              <span className="status-dot ok" />
+              <span className="sidebar-text">Conectado</span>
+            </>
+          ) : (
+            <>
+              <LogIn size={15} />
+              <span className="sidebar-text">Entrar no Flow pelo Chrome</span>
+            </>
+          )}
+        </button>
+        <div className="sidebar-project-filter">
+          <span className="sidebar-section-label">{archivedView ? "Chats arquivados" : "Vídeos"}</span>
+          <button type="button" className="btn btn-sm" aria-pressed={archivedView}
+            aria-label={archivedView ? "Mostrar chats ativos" : "Mostrar chats arquivados"}
+            title={archivedView ? "Mostrar chats ativos" : "Mostrar chats arquivados"}
+            onClick={() => { setArchivedView(value => !value); setChatMenu(null); }}>
+            {archivedView ? <MessageSquare size={15} /> : <Archive size={15} />}
+          </button>
+        </div>
         <div className="thread-list">
-          {projects.length === 0 ? (
+          {!projects.some(project => Boolean(project.archived) === archivedView) ? (
             <div className="muted" style={{ padding: "4px 8px" }}>
               Nenhum projeto salvo
             </div>
           ) : (
-            projects.map((p) => {
+            projects.filter(project => Boolean(project.archived) === archivedView).map((p) => {
               const isSelected = p.id === activeProject?.id;
               return (
                 <button
                   key={p.id}
+                  data-chat-item="true"
                   className={`thread-item ${isSelected ? "active" : ""}`}
                   onClick={async () => {
                     await loadProject(p.id);
-                    if (tab === "projetos") setTab("estudio");
+                    setTab("estudio");
+                  }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setChatMenu({
+                      project: p,
+                      x: Math.min(event.clientX, window.innerWidth - 185),
+                      y: Math.min(event.clientY, window.innerHeight - 104),
+                    });
                   }}
                 >
+                  <MessageSquare size={15} className="thread-symbol" />
                   <span className="thread-title">{p.title}</span>
                   <span className="muted mono">{p.scene_count ?? 0}</span>
                 </button>
@@ -305,10 +379,12 @@ export default function App() {
                 key={item.id}
                 className={`nav-btn ${tab === item.id ? "active" : ""}`}
                 disabled={disabled}
+                title={item.label}
+                aria-label={item.label}
                 onClick={() => setTab(item.id)}
               >
                 {item.icon}
-                <span>{item.label}</span>
+                <span className="sidebar-text">{item.label}</span>
               </button>
             );
           })}
@@ -348,6 +424,35 @@ export default function App() {
         </div>
       </aside>
 
+      {chatMenu && (
+        <div className="context-menu chat-context-menu" role="menu" aria-label={chatMenu.project.title}
+          style={{ left: chatMenu.x, top: chatMenu.y }}>
+          <button type="button" role="menuitem" autoFocus onClick={() => {
+            setChatMenu(null);
+            void changeChat(chatMenu.project, "archive");
+          }}><Archive size={15} /> {chatMenu.project.archived ? "Restaurar chat" : "Arquivar chat"}</button>
+          <button type="button" role="menuitem" className="chat-delete-action" onClick={() => {
+            setDeleteChat(chatMenu.project);
+            setChatMenu(null);
+          }}><Trash2 size={15} /> Excluir chat</button>
+        </div>
+      )}
+      <dialog className="chat-delete-dialog" ref={deleteDialog} aria-labelledby="chat-delete-title"
+        onCancel={event => { event.preventDefault(); if (!deleting) setDeleteChat(null); }}>
+        <h2 id="chat-delete-title">Excluir chat?</h2>
+        <p>O chat <strong>{deleteChat?.title}</strong> e seus arquivos serão excluídos permanentemente.</p>
+        <div className="row-gap">
+          <button type="button" className="btn" autoFocus disabled={deleting} onClick={() => setDeleteChat(null)}>Cancelar</button>
+          <button type="button" className="btn btn-primary chat-delete-confirm" disabled={deleting}
+            onClick={async () => {
+              if (!deleteChat) return;
+              setDeleting(true);
+              try { await changeChat(deleteChat, "delete"); setDeleteChat(null); }
+              finally { setDeleting(false); }
+            }}>Excluir chat</button>
+        </div>
+      </dialog>
+
       <div className="main-area" style={{ height: "100%" }}>
         <div className="workspace-stage">
           <HalftoneReveal imageSrc="/bg-character.jpg" dotSpacing={9} opacity={0.22} />
@@ -377,6 +482,22 @@ export default function App() {
           <ChatStudioTab
             project={activeProject}
             systemStatus={systemStatus}
+            onImportSceneVideo={async (sceneId, file) => {
+              if (!activeProject) return;
+              const id = activeProject.id;
+              try {
+                const form = new FormData();
+                form.append("file", file);
+                const response = await fetch("/api/projects/" + id + "/scenes/" + sceneId + "/import-video",
+                  { method: "POST", body: form });
+                const body = await response.json();
+                if (!response.ok) throw new Error(body.detail || "Falha ao importar vídeo.");
+                if (selectedProject.current === id) setActiveProject(body);
+                showToast("success", "Vídeo importado para a cena.");
+              } catch (err) {
+                showToast("error", (err as Error).message);
+              }
+            }}
             onSendScenePrompt={handleChatSend}
             onUploadRefImage={handleChatUploadRefImage}
             onDeleteAsset={async (assetId) => {
@@ -410,7 +531,8 @@ export default function App() {
                   activeProjectId={activeProject?.id || null}
                   onCreate={async (title) => {
                     const created = await api.createProject({ title });
-                    setActiveProject(created);
+                    selectedProject.current = created.id;
+    setActiveProject(created);
                     await refreshProjects();
                     setTab("estudio");
                     showToast("success", `Projeto "${created.title}" criado`);
@@ -638,6 +760,8 @@ export default function App() {
               {tab === "configuracoes" && systemStatus && (
                 <SettingsTab
                   systemStatus={systemStatus}
+                  uiScale={uiScale}
+                  onChangeUiScale={setUiScale}
                   onSaveSettings={async (payload) => {
                     try {
                       const st = await api.updateSettings(payload);
@@ -656,6 +780,102 @@ export default function App() {
         </div>
       </div>
       </div>
+
+      {chatMenu && (
+        <div
+          className="context-menu chat-context-menu"
+          role="menu"
+          style={{ left: chatMenu.x, top: chatMenu.y }}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={async () => {
+              const target = chatMenu.project;
+              setChatMenu(null);
+              try {
+                const updated = await api.updateProject(target.id, { archived: !target.archived });
+                if (activeProject?.id === target.id) setActiveProject(updated);
+                await refreshProjects();
+                showToast("info", target.archived ? "Chat restaurado" : "Chat arquivado");
+              } catch (err) {
+                showToast("error", (err as Error).message);
+              }
+            }}
+          >
+            <Archive size={14} strokeWidth={1.5} />
+            <span>{chatMenu.project.archived ? "Desarquivar" : "Arquivar"}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="chat-delete-action"
+            onClick={() => {
+              const target = chatMenu.project;
+              setChatMenu(null);
+              setDeleteChat(target);
+            }}
+          >
+            <Trash2 size={14} strokeWidth={1.5} />
+            <span>Deletar</span>
+          </button>
+        </div>
+      )}
+
+      <dialog
+        ref={deleteDialog}
+        className="chat-delete-dialog"
+        onCancel={(e) => {
+          if (deleting) {
+            e.preventDefault();
+          } else {
+            setDeleteChat(null);
+          }
+        }}
+      >
+        <h2>Deletar chat</h2>
+        <p className="muted" style={{ marginTop: 10 }}>
+          Tem certeza que deseja deletar <strong>{deleteChat?.title}</strong>? Todas as cenas e arquivos deste chat
+          serão removidos.
+        </p>
+        <div className="row-gap">
+          <button
+            type="button"
+            className="btn"
+            disabled={deleting}
+            onClick={() => setDeleteChat(null)}
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            className="btn chat-delete-confirm"
+            disabled={deleting}
+            onClick={async () => {
+              if (!deleteChat) return;
+              setDeleting(true);
+              try {
+                const deletedId = deleteChat.id;
+                await api.deleteProject(deletedId);
+                if (activeProject?.id === deletedId) {
+                  selectedProject.current = null;
+                  setActiveProject(null);
+                }
+                await refreshProjects();
+                setDeleteChat(null);
+                showToast("info", "Chat deletado");
+              } catch (err) {
+                showToast("error", (err as Error).message);
+              } finally {
+                setDeleting(false);
+              }
+            }}
+          >
+            {deleting ? "Deletando..." : "Confirmar"}
+          </button>
+        </div>
+      </dialog>
     </div>
   );
 }

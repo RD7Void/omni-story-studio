@@ -1,0 +1,31 @@
+{
+  "titulo": "Omni Story Studio — Showcase 30s (RD7 Void)",
+  "formato": "16:9",
+  "resolucao": "1080p",
+  "duracao_total_segundos": 30,
+  "estilo": "motion design editorial e tecnológico de alto padrão, estética grafite fosco (#0f0f10 e #141415) com detalhes roxos elétricos (#7c3aed e #c4b5fd), animações fluidas de interface em 3D suave, profundidade de campo cinematográfica, iluminação limpa de estúdio, trilha eletrônica minimalista moderna",
+  "continuidade": "Manter a mesma paleta grafite e roxa, o emblema geométrico de prisma roxo da imagem de referência, a tipografia limpa e a mesma interface real do Omni Story Studio da captura de referência em todas as 3 cenas.",
+  "imagem_referencia_sugerida": "docs/preview.png e assets/omni-icon.png (anexe no botão Imagem antes de gerar)",
+  "repositorio": "https://github.com/RD7Void/omni-story-studio",
+  "cenas": [
+    {
+      "numero": 1,
+      "titulo": "Abertura — Electric Logo e Interface em Motion (0–10s)",
+      "duracao_segundos": 10,
+      "prompt": "Motion design cinematográfico em plano único contínuo sobre fundo grafite fosco (#0f0f10): o emblema geométrico de prisma roxo da imagem de referência ganha vida com arcos elétricos roxos sutis enquanto o título 'Omni Story Studio' é decodificado letra por letra em estilo tech-text ao lado. A câmera desliza suavemente para trás revelando a janela desktop frameless do aplicativo usando exatamente a interface real da imagem de referência flutuando em leve perspectiva 3D, com efeito halftone roxo respirando discretamente no fundo. Trilha eletrônica moderna minimalista iniciando com pulso firme e suave."
+    },
+    {
+      "numero": 2,
+      "titulo": "Fluxo de Chat para Vídeo Contínuo (10–20s)",
+      "duracao_segundos": 10,
+      "prompt": "Continue diretamente da cena anterior com a mesma interface real do Omni Story Studio em movimento suave de câmera: um zoom cinematográfico aproxima a barra de prompt na base da tela enquanto um roteiro e imagens de referência são anexados. Partículas sutis em roxo (#8b5cf6) percorrem a barra lateral até cards de cenas ordenadas surgirem em sequência na linha do tempo (00:00, 00:10, 00:20, 00:30), mostrando a montagem automática de múltiplas cenas contínuas em MP4 via FFmpeg e Rust nativo. Iluminação consistente, animação fluida, sem cortes bruscos."
+    },
+    {
+      "numero": 3,
+      "titulo": "Exportação MP4 e Repositório Open Source no GitHub (20–30s)",
+      "duracao_segundos": 10,
+      "prompt": "Continue diretamente da cena anterior: a câmera recua em movimento suave enquanto as cenas da linha do tempo se unem em um único card luminoso de vídeo MP4 pronto para download. A interface se recolhe elegantemente em profundidade de campo e no centro surgem com tipografia limpa e nítida o emblema roxo, o texto 'Omni Story Studio — Rust + React + Gemini Omni Flash', o endereço legível 'github.com/RD7Void/omni-story-studio' e a assinatura discreta 'Open Source · MIT License · RD7 Void'. A música conclui com um acorde eletrônico limpo e elegante."
+    }
+  ],
+  "texto_final_na_tela": "github.com/RD7Void/omni-story-studio"
+}

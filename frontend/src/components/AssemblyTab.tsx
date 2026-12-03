@@ -1,3 +1,4 @@
+import { StudioPlayer } from "./StudioPlayer";
 // frontend/src/components/AssemblyTab.tsx
 import React, { useRef, useState } from "react";
 import { Music, Plus, Save, Trash2, Type, Volume2, VolumeX } from "lucide-react";
@@ -180,7 +181,7 @@ export const AssemblyTab: React.FC<Props> = ({
 
         {previewUrl && (
           <div style={{ marginTop: 14 }}>
-            <video className="video-preview" controls src={previewUrl} />
+            <StudioPlayer key={previewUrl} src={previewUrl} label="Player de vídeo" />
           </div>
         )}
       </div>
