@@ -68,6 +68,21 @@ pub fn resolve_binary(env_var: &str, name: &str) -> Option<String> {
             return Some(p.to_string_lossy().to_string());
         }
     }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in [
+                format!("{name}.exe"),
+                format!("binaries\\{name}.exe"),
+                name.to_string(),
+                format!("binaries/{name}"),
+            ] {
+                let cand = dir.join(rel);
+                if cand.is_file() {
+                    return Some(cand.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
     if let Some(found) = find_in_path(name) {
         return Some(found);
     }

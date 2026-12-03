@@ -36,6 +36,10 @@ Name: "desktopicon"; Description: "Criar atalho na Área de Trabalho"; GroupDesc
 Source: "..\omni-story-studio.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\examples\*"; DestDir: "{app}\examples"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\flow-bridge\*"; DestDir: "{app}\flow-bridge"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "C:\Users\Admin\AppData\Local\Nexory Cloud\binaries\ffmpeg.exe"; DestDir: "{app}\binaries"; Flags: ignoreversion
+Source: "C:\Users\Admin\AppData\Local\Nexory Cloud\binaries\ffprobe.exe"; DestDir: "{app}\binaries"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
