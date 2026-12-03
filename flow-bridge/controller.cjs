@@ -52,6 +52,7 @@ const send = page => page.getByRole('button', { name: /^(Iniciar geração|Start
 const quotePattern = /custa\s+([\d.,]+)\s+créditos|costs\s+([\d.,]+)\s+credits/i;
 const parseAmount = value => Number(value.replace(/\D/g, ''));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function publish(request, payload) {
   const temporary = request.status + '.tmp';
@@ -137,15 +138,138 @@ async function saveClip(page, project, tiles, keys, key, output) {
   }
 }
 
+async function waitUploadSettled(popover, basenames, timeoutMs = 90000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const status = await popover.evaluate((root, names) => {
+      const opts = [...root.querySelectorAll('[role="option"]')];
+      const uploading = [];
+      const ready = new Set();
+      for (const opt of opts) {
+        const title = (opt.querySelector('.asset-title')?.textContent || '').trim();
+        const full = (opt.innerText || '').trim().replace(/\s+/g, ' ');
+        const busy = /^(?:Enviando|Uploading)\b/i.test(full)
+          || Boolean(opt.querySelector('[role="progressbar"], mat-spinner, mat-progress-spinner, mat-progress-bar'));
+        if (busy) uploading.push(title || full);
+        else if (title) ready.add(title);
+      }
+      return { uploadingCount: uploading.length, missing: names.filter(name => !ready.has(name)) };
+    }, basenames);
+    if (status.uploadingCount === 0 && status.missing.length === 0) return;
+    await sleep(600);
+  }
+  throw new Error('O upload das imagens de referência no Flow não concluiu a tempo.');
+}
+
+async function clearPromptChips(page) {
+  const chips = page.locator('flow-ingredient-bar flow-ingredient-chip');
+  for (let i = 0; i < 12; i++) {
+    const count = await chips.count();
+    if (count === 0) return;
+    await chips.first().locator('button.chip-container').click({ timeout: 3000 }).catch(() => {});
+    await sleep(250);
+    if (await chips.count() >= count) break;
+  }
+}
+
+async function waitChipsReady(page, minCount, timeoutMs = 20000) {
+  const chips = page.locator('flow-ingredient-bar flow-ingredient-chip');
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const state = await chips.evaluateAll(nodes => ({
+      count: nodes.length,
+      busy: nodes.some(node => node.querySelector('[aria-busy="true"]') !== null),
+    }));
+    if (state.count >= minCount && !state.busy) return state.count;
+    await sleep(300);
+  }
+  throw new Error('O Flow não concluiu a preparação das imagens anexadas ao prompt.');
+}
+
 async function attachFiles(page, files) {
+  if (!files.length) return;
+  await clearPromptChips(page);
   const add = page.getByRole('button', { name: /Adicionar elementos à caixa de comando|Add .*prompt/i });
-  await add.click();
-  const upload = page.getByText(/^(Fazer upload|Enviar arquivos|Upload files|Upload)$/i).last();
-  await upload.waitFor({ timeout: 7000 }).catch(() => {
-    throw new Error('O menu de anexos do Flow não apresentou a opção de upload.');
-  });
-  const chooser = page.waitForEvent('filechooser', { timeout: 8000 });
-  await Promise.all([chooser.then(file => file.setFiles(files)), upload.click()]);
+  const popover = page.locator('flow-add-menu-popover-content');
+  const ensurePopover = async () => {
+    if (await popover.isVisible().catch(() => false)) return;
+    await add.click({ timeout: 8000 });
+    await popover.waitFor({ state: 'visible', timeout: 8000 });
+  };
+  await ensurePopover();
+  await popover.locator('[role="option"]').first().waitFor({ timeout: 2500 }).catch(() => {});
+  const readyTitles = new Set(await popover.evaluate(root => {
+    const titles = [];
+    for (const opt of root.querySelectorAll('[role="option"]')) {
+      const title = (opt.querySelector('.asset-title')?.textContent || '').trim();
+      const full = (opt.innerText || '').trim().replace(/\s+/g, ' ');
+      if (title && !/^(?:Enviando|Uploading)\b/i.test(full)) titles.push(title);
+    }
+    return titles;
+  }));
+  const toUpload = files.filter(file => !readyTitles.has(path.basename(file)));
+  if (toUpload.length) {
+    const upload = popover.locator('button').filter({
+      hasText: /Fazer upload|Enviar arquivos|Upload media|Upload files|Upload/i,
+    }).last();
+    await upload.waitFor({ state: 'visible', timeout: 7000 }).catch(() => {
+      throw new Error('O menu de anexos do Flow não apresentou a opção de upload.');
+    });
+    const chooser = page.waitForEvent('filechooser', { timeout: 8000 });
+    await Promise.all([chooser.then(file => file.setFiles(toUpload)), upload.click()]);
+    await waitUploadSettled(popover, toUpload.map(file => path.basename(file)));
+  }
+  const chips = page.locator('flow-ingredient-bar flow-ingredient-chip');
+  for (const file of files) {
+    const name = path.basename(file);
+    await ensurePopover();
+    const titleFilter = page.locator('.asset-title', { hasText: new RegExp(`^${escapeRegex(name)}$`) });
+    let option = popover.locator('[role="option"]')
+      .filter({ has: titleFilter })
+      .filter({ hasNotText: /^(?:Enviando|Uploading)\b/i })
+      .first();
+    if (!(await option.count())) {
+      const search = popover.locator('input[aria-label*="Pesquisar"], input[aria-label*="Search"]').first();
+      if (await search.isVisible().catch(() => false)) {
+        await search.fill(name);
+        await sleep(500);
+      }
+      option = popover.locator('[role="option"]')
+        .filter({ has: titleFilter })
+        .filter({ hasNotText: /^(?:Enviando|Uploading)\b/i })
+        .first();
+    }
+    await option.waitFor({ state: 'visible', timeout: 15000 }).catch(() => {
+      throw new Error(`A imagem ${name} foi enviada, mas não ficou disponível para inclusão no comando do Flow.`);
+    });
+    const chipsBefore = await chips.count();
+    await option.click({ timeout: 8000 });
+    await sleep(450);
+    if (await popover.isVisible().catch(() => false) && (await chips.count()) === chipsBefore) {
+      const includeBtn = popover.getByRole('button', { name: /Incluir no comando|Include in prompt|Add to prompt/i }).first();
+      if (await includeBtn.isVisible().catch(() => false)) {
+        await includeBtn.click({ timeout: 5000 }).catch(() => {});
+      }
+    }
+    await popover.waitFor({ state: 'hidden', timeout: 6000 }).catch(async () => {
+      await page.keyboard.press('Escape').catch(() => {});
+      await popover.waitFor({ state: 'hidden', timeout: 4000 }).catch(() => {});
+    });
+    await waitChipsReady(page, chipsBefore + 1);
+  }
+}
+
+async function clickSendWhenEnabled(page, timeoutMs = 20000) {
+  const button = send(page);
+  await button.waitFor({ state: 'visible', timeout: 10000 });
+  const deadline = Date.now() + timeoutMs;
+  while (await button.isDisabled()) {
+    if (Date.now() >= deadline) {
+      throw new Error('O botão "Iniciar geração" do Flow permaneceu desabilitado após preencher o prompt e anexar as imagens.');
+    }
+    await sleep(350);
+  }
+  await button.click({ timeout: 10000 });
 }
 
 async function extendNative(page, request, receipt, file, fingerprint, assets, assetFile, tiles, tileKeys, balance) {
@@ -209,8 +333,8 @@ async function extendNative(page, request, receipt, file, fingerprint, assets, a
       if (!await page.getByRole('button', { name: /Sair do modo de extensão|Exit extend mode/i }).isVisible()) {
         throw new Error('O Flow saiu do modo de extensão antes do envio. Nenhum crédito foi aprovado no Google.');
       }
-      saveReceipt(file, { fingerprint, editUrl });
-      await send(page).click({ timeout: 8000 });
+      await clickSendWhenEnabled(page);
+      saveReceipt(file, { fingerprint, editUrl, submitted: true });
       if (balance !== null) balance = Math.max(0, balance - cost);
     } finally {
       fs.rmSync(decisionFile, { force: true });
@@ -268,7 +392,11 @@ async function generate(request) {
   const fingerprint = createHash('sha256').update(JSON.stringify([
     request.prompt, request.duration, request.aspect, request.resolution, request.source, request.references,
   ])).digest('hex');
-  const receipt = readReceipt(receiptFile);
+  const rawReceipt = readReceipt(receiptFile);
+  if (rawReceipt && !rawReceipt.submitted && !rawReceipt.key) {
+    fs.rmSync(receiptFile, { force: true });
+  }
+  const receipt = rawReceipt && (rawReceipt.submitted || rawReceipt.key) ? rawReceipt : null;
   if (receipt && receipt.fingerprint !== fingerprint) {
     throw new Error('Há uma geração deste clipe no Flow com outras configurações. Recupere o clipe antes de reenviar.');
   }
@@ -309,9 +437,11 @@ async function generate(request) {
       'Duração: ' + request.duration + ' segundos. Proporção: ' + request.aspect + '. Resolução: ' + request.resolution + '.',
       request.prompt,
     ].join('\n');
-    await editor(page).fill(instructions);
-    saveReceipt(receiptFile, { fingerprint, baseline: [...previousTiles] });
-    await send(page).click();
+    const box = editor(page);
+    await box.click({ timeout: 10000 });
+    await box.fill(instructions);
+    await clickSendWhenEnabled(page);
+    saveReceipt(receiptFile, { fingerprint, baseline: [...previousTiles], submitted: true });
   }
   const deadline = Date.now() + Math.max(180, request.timeout) * 1000;
   while (Date.now() < deadline) {
