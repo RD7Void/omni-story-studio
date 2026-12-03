@@ -1,0 +1,31 @@
+# Secrets & local config
+.env
+.env.local
+*.key
+*.pem
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Rust build artifacts
+rust-panel/target/
+*.exe
+*.pdb
+
+# Local runtime data & SQLite DB
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# OS
+.DS_Store
+Thumbs.db
+*.WebView2/

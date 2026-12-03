@@ -1,0 +1,32 @@
+[package]
+name = "omni-story-studio"
+version = "1.0.0"
+edition = "2021"
+description = "Omni Story Studio — Executável único nativo em Rust (tao + wry + backend embutido)"
+
+[[bin]]
+name = "omni-story-studio"
+path = "src/main.rs"
+
+[dependencies]
+tao = "0.32"
+wry = "0.50"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+axum = { version = "0.8", features = ["multipart"] }
+rusqlite = { version = "0.33", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+dirs = "6"
+regex = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
